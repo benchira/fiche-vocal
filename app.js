@@ -54,7 +54,9 @@ async function requete(url, options, delai = 90000) {
   try {
     return await fetch(url, { ...options, signal: controleur.signal });
   } catch (e) {
-    throw new Error(e.name === 'AbortError' ? 'Délai dépassé, réessayez.' : 'Erreur réseau : vérifiez votre connexion (ou accès bloqué par le serveur).');
+    const erreur = new Error(e.name === 'AbortError' ? 'Délai dépassé, réessayez.' : 'Erreur réseau : vérifiez votre connexion (ou accès bloqué par le serveur).');
+    if (e.name === 'AbortError') erreur.statut = 408;
+    throw erreur;
   } finally {
     clearTimeout(chrono);
   }
@@ -89,7 +91,7 @@ async function appelGemini(parties, enJSON) {
           contents: [{ role: 'user', parts: parties }],
           ...(enJSON && { generationConfig: { responseMimeType: 'application/json' } }),
         }),
-      });
+      }, modele === modeles[modeles.length - 1] ? 90000 : 40000); // modèle trop lent : on passe au suivant
       const donnees = await reponse.json().catch(() => ({}));
       if (!reponse.ok) throw erreurAPI('Gemini', reponse.status, donnees.error?.message);
       const texte = (donnees.candidates?.[0]?.content?.parts || [])
@@ -98,8 +100,8 @@ async function appelGemini(parties, enJSON) {
       return texte;
     } catch (e) {
       derniere = e;
-      // Modèle de secours seulement si quota, surcharge ou modèle retiré
-      if (![404, 429, 503].includes(e.statut)) break;
+      // Modèle de secours seulement si délai, quota, surcharge ou modèle retiré
+      if (![404, 408, 429, 500, 503, 504].includes(e.statut)) break;
     }
   }
   throw derniere;
