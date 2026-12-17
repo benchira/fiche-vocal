@@ -221,8 +221,13 @@ function definirPhoto(source, largeur, hauteur) {
   toile.width = Math.round(largeur * echelle);
   toile.height = Math.round(hauteur * echelle);
   toile.getContext('2d').drawImage(source, 0, 0, toile.width, toile.height);
-  etatApp.photo = toile.toDataURL('image/jpeg', 0.85);
-  $('apercuPhoto').src = etatApp.photo;
+  montrerPhoto(toile.toDataURL('image/jpeg', 0.85));
+  base('encours', 'readwrite', (m) => m.put(etatApp.photo, 'photo')).catch(() => {});
+}
+
+function montrerPhoto(donnees) {
+  etatApp.photo = donnees;
+  $('apercuPhoto').src = donnees;
   $('apercuPhoto').hidden = false;
   $('btnPhotoDl').hidden = false;
 }
@@ -418,18 +423,152 @@ function celluleCSV(valeur) {
   return /[",;\r\n]/.test(sur) ? `"${sur.replace(/"/g, '""')}"` : sur;
 }
 
-function exporterCSV() {
+/* ---------- Fiches gardées avec leur photo (IndexedDB : assez grand pour des images) ---------- */
+function ouvrirBase() {
+  return new Promise((ok, ko) => {
+    const demande = indexedDB.open('fiche-vocale', 1);
+    demande.onupgradeneeded = () => {
+      demande.result.createObjectStore('fiches', { autoIncrement: true });
+      demande.result.createObjectStore('encours');
+    };
+    demande.onsuccess = () => ok(demande.result);
+    demande.onerror = () => ko(demande.error);
+  });
+}
+
+// Exécute une opération et attend la fin réelle de la transaction
+async function base(magasin, mode, operation) {
+  const bd = await ouvrirBase();
+  try {
+    return await new Promise((ok, ko) => {
+      const transaction = bd.transaction(magasin, mode);
+      const demande = operation(transaction.objectStore(magasin));
+      transaction.oncomplete = () => ok(demande?.result);
+      transaction.onabort = transaction.onerror = () => ko(transaction.error);
+    });
+  } finally {
+    bd.close();
+  }
+}
+
+const lireListe = () => base('fiches', 'readonly', (m) => m.getAll()).catch(() => []);
+const garderFiche = (element) => base('fiches', 'readwrite', (m) => m.add(element));
+
+// Reprend les fiches enregistrées par la version précédente (sans photo)
+async function migrerAncienneListe() {
+  try {
+    const anciennes = JSON.parse(lire('FICHES', '[]'));
+    for (const fiche of anciennes) await garderFiche({ fiche, photo: null });
+    localStorage.removeItem('FICHES');
+  } catch { /* rien à reprendre */ }
+}
+
+async function majCompteur() {
+  const n = (await lireListe()).length;
+  const suite = n ? ` (${n} gardée${n > 1 ? 's' : ''} + en cours)` : '';
+  $('btnZIP').textContent = '📦 Exporter tout : CSV + photos' + suite;
+  $('btnVider').hidden = !n;
+}
+
+// Renvoie la fiche en cours vérifiée, ou null avec un message d'erreur
+function ficheValide() {
   const fiche = lireFiche();
-  if (!fiche.titre) return afficher('msgExport', 'Le titre est obligatoire.', 'erreur');
+  if (!fiche.titre) { afficher('msgExport', 'Le titre est obligatoire.', 'erreur'); return null; }
   if (fiche.prix) {
     const nombre = fiche.prix.replace(/\s/g, '').replace(',', '.');
-    if (!/^\d+(\.\d{1,3})?$/.test(nombre)) return afficher('msgExport', 'Le prix doit être un nombre (ex : 1250 ou 49.5).', 'erreur');
+    if (!/^\d+(\.\d{1,3})?$/.test(nombre)) { afficher('msgExport', 'Le prix doit être un nombre (ex : 1250 ou 49.5).', 'erreur'); return null; }
     fiche.prix = nombre;
   }
-  const lignes = [CHAMPS.join(','), CHAMPS.map((c) => celluleCSV(fiche[c])).join(',')];
+  return fiche;
+}
+
+// Fiches gardées + fiche en cours (null si la fiche en cours est invalide)
+async function toutesLesFiches() {
+  const elements = await lireListe();
+  const enCours = CHAMPS.some((c) => lireFiche()[c]) || etatApp.photo;
+  if (enCours || !elements.length) {
+    const fiche = ficheValide();
+    if (!fiche) return null;
+    elements.push({ fiche, photo: etatApp.photo });
+  }
+  return elements;
+}
+
+function texteCSV(elements) {
+  const lignes = [CHAMPS.join(','), ...elements.map(({ fiche }) => CHAMPS.map((c) => celluleCSV(String(fiche[c] ?? ''))).join(','))];
+  return '\uFEFF' + lignes.join('\r\n') + '\r\n';
+}
+
+async function exporterCSV() {
+  const elements = await toutesLesFiches();
+  if (!elements) return;
   const nom = `fiche_produit_${Date.now()}.csv`;
-  telecharger(new Blob(['\uFEFF' + lignes.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' }), nom);
-  afficher('msgExport', `Fichier ${nom} téléchargé.`, 'succes');
+  telecharger(new Blob([texteCSV(elements)], { type: 'text/csv;charset=utf-8' }), nom);
+  afficher('msgExport', `${nom} téléchargé : ${elements.length} fiche(s), sans les photos.`, 'succes');
+}
+
+/* ---------- ZIP minimal, sans compression (les JPEG sont déjà compressés) ---------- */
+function crc32(octets) {
+  let crc = -1;
+  for (const o of octets) {
+    crc ^= o;
+    for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return (crc ^ -1) >>> 0;
+}
+
+function creerZip(fichiers) {
+  const locaux = [], centraux = [];
+  let position = 0;
+  const d = new Date();
+  const heure = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  const jour = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  // Construit un en-tête à partir de paires [taille en octets, valeur], en « little endian »
+  const entete = (champs) => {
+    const vue = new DataView(new ArrayBuffer(champs.reduce((t, [n]) => t + n, 0)));
+    let i = 0;
+    for (const [n, v] of champs) { if (n === 2) vue.setUint16(i, v, true); else vue.setUint32(i, v, true); i += n; }
+    return new Uint8Array(vue.buffer);
+  };
+  for (const { nom, octets } of fichiers) {
+    const nomOctets = new TextEncoder().encode(nom);
+    const commun = [[2, 20], [2, 0x800], [2, 0], [2, heure], [2, jour], [4, crc32(octets)],
+      [4, octets.length], [4, octets.length], [2, nomOctets.length], [2, 0]];
+    const local = entete([[4, 0x04034b50], ...commun]);
+    locaux.push(local, nomOctets, octets);
+    centraux.push(entete([[4, 0x02014b50], [2, 20], ...commun, [2, 0], [2, 0], [2, 0], [4, 0], [4, position]]), nomOctets);
+    position += local.length + nomOctets.length + octets.length;
+  }
+  const taille = centraux.reduce((t, x) => t + x.length, 0);
+  const fin = entete([[4, 0x06054b50], [2, 0], [2, 0], [2, fichiers.length], [2, fichiers.length], [4, taille], [4, position], [2, 0]]);
+  return new Blob([...locaux, ...centraux, fin], { type: 'application/zip' });
+}
+
+const nomSimple = (titre) => titre.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'produit';
+
+async function exporterZIP() {
+  const elements = await toutesLesFiches();
+  if (!elements) return;
+  const fichiers = [{ nom: 'fiches.csv', octets: new TextEncoder().encode(texteCSV(elements)) }];
+  let photos = 0;
+  for (const [i, { fiche, photo }] of elements.entries()) {
+    if (!photo) continue;
+    // Le numéro correspond à la ligne du CSV (001 = première fiche)
+    const nom = `photos/${String(i + 1).padStart(3, '0')}_${nomSimple(fiche.titre)}.jpg`;
+    fichiers.push({ nom, octets: new Uint8Array(await dataVersBlob(photo).arrayBuffer()) });
+    photos++;
+  }
+  const nom = `fiches_vangare_${Date.now()}.zip`;
+  telecharger(creerZip(fichiers), nom);
+  afficher('msgExport', `${nom} téléchargé : ${elements.length} fiche(s), ${photos} photo(s).`, 'succes');
+}
+
+async function viderListe() {
+  if (!confirm('Supprimer toutes les fiches gardées et leurs photos ? Exportez-les d\'abord.')) return;
+  await base('fiches', 'readwrite', (m) => m.clear());
+  await majCompteur();
+  afficher('msgExport', 'Liste vidée.');
 }
 
 // La CSP interdit fetch() sur une URL data: ; conversion manuelle
@@ -438,11 +577,21 @@ function dataVersBlob(url) {
   return new Blob([octets], { type: 'image/jpeg' });
 }
 
-function nouvelleFiche() {
-  if (!confirm('Effacer la fiche en cours ?')) return;
+async function nouvelleFiche() {
+  const aGarder = !!lireFiche().titre;
+  if (!confirm(aGarder ? 'Garder cette fiche dans la liste et en commencer une nouvelle ?' : 'Effacer la fiche en cours (sans titre, elle ne sera pas gardée) ?')) return;
+  if (aGarder) {
+    const fiche = ficheValide();
+    if (!fiche) return;
+    $('btnNouvelle').disabled = true; // évite un double appui
+    try { await garderFiche({ fiche, photo: etatApp.photo }); }
+    catch { return afficher('msgExport', 'Impossible de garder la fiche (stockage plein ?) : exportez-la d\'abord.', 'erreur'); }
+    finally { $('btnNouvelle').disabled = false; }
+  }
   if (etatApp.flux) arreter();
   etatApp.session++;
   etatApp.audio = etatApp.photo = null;
+  base('encours', 'readwrite', (m) => m.delete('photo')).catch(() => {});
   if (etatApp.urlVideo) URL.revokeObjectURL(etatApp.urlVideo);
   etatApp.urlVideo = null;
   const video = $('apercu');
@@ -455,6 +604,7 @@ function nouvelleFiche() {
   $('btnTranscrire').disabled = true;
   for (const id of ['msgEnreg', 'msgTranscription', 'msgExtraction', 'msgExport']) afficher(id, '');
   sauverBrouillon();
+  majCompteur();
   scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -477,6 +627,8 @@ async function testerConnexion() {
 construireFormulaire();
 chargerParametres();
 restaurerBrouillon();
+base('encours', 'readonly', (m) => m.get('photo')).then((p) => { if (p && !etatApp.photo) montrerPhoto(p); }).catch(() => {});
+migrerAncienneListe().then(majCompteur);
 
 $('btnParametres').onclick = () => {
   $('parametres').hidden = !$('parametres').hidden;
@@ -495,7 +647,9 @@ $('btnTranscrire').onclick = transcrire;
 $('btnExtraire').onclick = extraire;
 $('btnRegenerer').onclick = extraire;
 $('btnCSV').onclick = exporterCSV;
+$('btnZIP').onclick = exporterZIP;
 $('btnNouvelle').onclick = nouvelleFiche;
+$('btnVider').onclick = viderListe;
 $('formulaire').onsubmit = (e) => e.preventDefault();
 $('formulaire').oninput = sauverBrouillon;
 $('transcription').oninput = sauverBrouillon;
