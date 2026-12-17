@@ -1,0 +1,35 @@
+/* Styles « mobile d'abord » : palette sobre, grandes zones tactiles */
+:root { --bleu:#14324a; --accent:#1f6f8b; --fond:#f3f5f7; --bord:#cfd8df; --texte:#1c252c; }
+* { box-sizing:border-box; }
+[hidden], .cache { display:none !important; }
+body { margin:0; font:17px/1.45 system-ui, sans-serif; background:var(--fond); color:var(--texte); }
+header { position:sticky; top:0; z-index:5; display:flex; justify-content:space-between; align-items:center;
+  gap:8px; padding:10px 14px; background:var(--bleu); color:#fff; }
+h1 { font-size:1.15rem; margin:0; }
+header button { width:auto; margin:0; background:transparent; color:#fff; border-color:#ffffff66; }
+main { max-width:640px; margin:0 auto; padding:12px 12px 40px; }
+section { background:#fff; border:1px solid var(--bord); border-radius:14px; padding:14px; margin-bottom:12px; }
+h2 { margin:0 0 6px; font-size:1.1rem; }
+h2 span { display:inline-grid; place-items:center; width:28px; height:28px; margin-right:6px; border-radius:50%;
+  background:var(--accent); color:#fff; font-size:.9rem; }
+h3 { margin:18px 0 0; font-size:1rem; }
+label:not(.bouton) { display:block; margin-top:10px; font-weight:600; font-size:.95rem; }
+input, select, textarea { width:100%; margin-top:4px; padding:12px; font:inherit; color:inherit;
+  background:#fff; border:1px solid var(--bord); border-radius:10px; }
+button, .bouton { display:block; width:100%; min-height:52px; margin-top:10px; padding:12px; font:inherit;
+  font-weight:600; text-align:center; color:var(--bleu); background:#fff; border:1px solid var(--accent);
+  border-radius:12px; cursor:pointer; }
+.principal { background:var(--accent); color:#fff; }
+.danger { background:#b3261e; border-color:#b3261e; color:#fff; }
+button:disabled { opacity:.45; cursor:default; }
+video, img { display:block; width:100%; max-height:55vh; object-fit:contain; margin-top:10px;
+  border-radius:12px; background:#000; }
+.aide { font-size:.9rem; color:#56646f; }
+.avertissement { font-size:.9rem; padding:10px; background:#fff4dc; border-radius:10px; }
+.message:not(:empty) { margin-top:10px; padding:10px 12px; border-radius:10px; background:#e8f1f6; }
+.message.succes { background:#e3f4e6; color:#1d5b2a; }
+.message.erreur { background:#fde8e7; color:#8c1d18; }
+.message.charge::before { content:""; display:inline-block; width:16px; height:16px; margin-right:8px;
+  vertical-align:-3px; border:3px solid var(--accent); border-right-color:transparent; border-radius:50%;
+  animation:tourne .8s linear infinite; }
+@keyframes tourne { to { transform:rotate(360deg); } }
